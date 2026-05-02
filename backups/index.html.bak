@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>我的图片画廊（备份）</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .thumb { width: 64px; height: 64px; object-fit: cover; }
+    .caret { cursor: pointer; user-select: none; }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <header class="bg-white shadow">
+    <div class="container mx-auto px-4 py-4 flex justify-between items-center">
+      <h1 class="text-xl font-semibold">我的图片画廊（备份）</h1>
+      <div id="rootInfo" class="text-sm text-gray-600">加载中...</div>
+    </div>
+  </header>
+
+  <main class="container mx-auto p-4">
+    <!-- 引导设置（当未配置 root_path 时显示） -->
+    <div id="setup" class="bg-white rounded shadow p-6 mb-6 hidden">
+      <h2 class="text-lg font-medium mb-2">首次使用：设置图片根目录</h2>
+      <p class="text-sm text-gray-600 mb-4">请输入 Stable Diffusion 输出目录的绝对路径（例如 /home/username/stable-diffusion/outputs）</p>
+      <input id="rootInput" type="text" placeholder="/home/user/stable-diffusion/outputs" class="w-full border rounded px-3 py-2 mb-3" />
+      <div class="flex gap-2">
+        <button id="saveRoot" class="px-3 py-1 bg-blue-500 text-white rounded">保存路径</button>
+        <button id="skipSetup" class="px-3 py-1 bg-gray-100 rounded">稍后配置</button>
+      </div>
+      <div id="setupMsg" class="text-sm text-red-500 mt-2"></div>
+    </div>
+
+    <!-- 已配置后显示的主界面 -->
+    <div id="mainUI" class="hidden">
+      <div class="flex items-center justify-between mb-4">
+        <div class="text-sm text-gray-700">根路径：<span id="rootPath" class="font-mono"></span></div>
+        <div>
+          <button id="modifyRootBtn" class="px-3 py-1 bg-yellow-400 text-black rounded">修改路径</button>
+          <button id="refreshRoot" class="px-3 py-1 bg-blue-500 text-white rounded">刷新</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="bg-white rounded shadow p-4">
+          <h3 class="font-medium mb-2">目录树</h3>
+          <div id="tree" class="text-sm text-gray-800">
+            <!-- 目录树将被插入 -->
+          </div>
+          <div id="treeMsg" class="text-sm text-gray-500 mt-2"></div>
+        </div>
+
+        <div id="preview" class="bg-white rounded shadow p-4">
+          <h3 class="font-medium mb-2">预览 / 操作</h3>
+          <div id="previewMsg" class="text-sm text-gray-500">请选择一个文件以预览或编辑。</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 修改路径模态框 -->
+  <div id="modal" class="fixed inset-0 flex items-center justify-center bg-black bg-opacity-50 hidden">
+    <div class="bg-white rounded p-6 w-full max-w-lg">
+      <h3 class="text-lg font-medium mb-2">修改图片根路径</h3>
+      <input id="modalInput" type="text" class="w-full border rounded px-3 py-2 mb-3" placeholder="/home/user/stable-diffusion/outputs" />
+      <div class="flex justify-end gap-2">
+        <button id="modalCancel" class="px-3 py-1 bg-gray-100 rounded">取消</button>
+        <button id="modalSave" class="px-3 py-1 bg-blue-500 text-white rounded">保存</button>
+      </div>
+      <div id="modalMsg" class="text-sm text-red-500 mt-2"></div>
+    </div>
+  </div>
+
+  <script>
+    // 简单 DOM 创建辅助
+    function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+
+    async function fetchConfig() {
+      try {
+        const res = await fetch('/api/config');
+        const cfg = await res.json();
+        return cfg;
+      } catch (err) {
+        console.error(err);
+        return { root_path: null };
+      }
+    }
+
+    async function setConfig(root) {
+      try {
+        const res = await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({root_path: root}) });
+        return await res.json();
+      } catch (err) {
+        console.error(err);
+        return { status: 'error', message: '请求失败' };
+      }
+    }
+
+    // 加载并渲染根目录内容
+    async function loadRoot() {
+      document.getElementById('tree').innerHTML = '加载中...';
+      document.getElementById('treeMsg').textContent = '';
+      try {
+        const res = await fetch('/api/browse');
+        if (!res.ok) throw new Error('加载失败');
+        const items = await res.json();
+        renderTree(items, document.getElementById('tree'));
+        if (!items || items.length === 0) document.getElementById('treeMsg').textContent = '该目录下暂无图片或子目录。';
+      } catch (err) {
+        console.error(err);
+        document.getElementById('tree').innerHTML = '';
+        document.getElementById('treeMsg').textContent = '加载目录失败';
+      }
+    }
+
+    function renderTree(items, container) {
+      container.innerHTML = '';
+      const ul = document.createElement('ul');
+      ul.className = 'space-y-1';
+      items.forEach(item => {
+        const li = document.createElement('li');
+        li.className = 'py-1';
+        if (item.type === 'directory') {
+          const row = document.createElement('div');
+          row.className = 'flex items-center gap-2';
+          const caret = el('span', 'caret', '▶');
+          caret.onclick = async () => {
+            const expanded = caret.textContent === '▼';
+            if (expanded) {
+              // 折叠
+              caret.textContent = '▶';
+              if (li.querySelector('ul')) li.querySelector('ul').style.display = 'none';
+            } else {
+              // 展开并懒加载
+              caret.textContent = '▼';
+              if (!li.querySelector('ul')) {
+                const childUL = document.createElement('ul');
+                childUL.className = 'ml-4 mt-2 space-y-1';
+                childUL.innerHTML = '<li class="text-sm text-gray-500">加载中...</li>';
+                li.appendChild(childUL);
+                try {
+                  const resp = await fetch('/api/browse?path=' + encodeURIComponent(item.path));
+                  if (!resp.ok) throw new Error('加载失败');
+                  const sub = await resp.json();
+                  renderTree(sub, childUL);
+                } catch (err) {
+                  childUL.innerHTML = '<li class="text-sm text-red-500">加载失败</li>';
+                }
+              } else {
+                li.querySelector('ul').style.display = '';
+              }
+            }
+          };
+
+          const icon = el('span', 'text-yellow-500', '📁');
+          const name = el('span', 'ml-1', item.name);
+          row.appendChild(caret);
+          row.appendChild(icon);
+          row.appendChild(name);
+          li.appendChild(row);
+        } else if (item.type === 'file') {
+          const row = document.createElement('div');
+          row.className = 'flex items-center gap-3';
+          const thumb = document.createElement('img');
+          thumb.className = 'thumb rounded';
+          thumb.loading = 'lazy';
+          thumb.src = item.thumbnail_url;
+          const link = document.createElement('a');
+          link.href = '/static/editor.html?image=' + encodeURIComponent(item.path);
+          link.className = 'text-sm text-blue-600 hover:underline';
+          link.textContent = item.name;
+          row.appendChild(thumb);
+          row.appendChild(link);
+          li.appendChild(row);
+        }
+        ul.appendChild(li);
+      });
+      container.appendChild(ul);
+    }
+
+    // 初始化页面
+    (async () => {
+      const cfg = await fetchConfig();
+      if (!cfg || !cfg.root_path) {
+        // 未配置
+        document.getElementById('rootInfo').textContent = '未配置图片根路径';
+        document.getElementById('setup').classList.remove('hidden');
+        document.getElementById('mainUI').classList.add('hidden');
+      } else {
+        document.getElementById('rootInfo').textContent = '根路径已配置';
+        document.getElementById('rootPath').textContent = cfg.root_path;
+        document.getElementById('setup').classList.add('hidden');
+        document.getElementById('mainUI').classList.remove('hidden');
+        await loadRoot();
+      }
+    })();
+
+    // 事件绑定
+    document.getElementById('saveRoot').addEventListener('click', async () => {
+      const v = document.getElementById('rootInput').value.trim();
+      document.getElementById('setupMsg').textContent = '';
+      if (!v) { document.getElementById('setupMsg').textContent = '请输入绝对路径'; return; }
+      const res = await setConfig(v);
+      if (res && res.status === 'ok') {
+        location.reload();
+      } else {
+        document.getElementById('setupMsg').textContent = res.message || '保存失败';
+      }
+    });
+
+    document.getElementById('skipSetup').addEventListener('click', () => { document.getElementById('setup').classList.add('hidden'); });
+
+    document.getElementById('modifyRootBtn').addEventListener('click', async () => {
+      const cfg = await fetchConfig();
+      document.getElementById('modalInput').value = cfg.root_path || '';
+      document.getElementById('modal').classList.remove('hidden');
+    });
+
+    document.getElementById('modalCancel').addEventListener('click', () => { document.getElementById('modal').classList.add('hidden'); });
+    document.getElementById('modalSave').addEventListener('click', async () => {
+      const v = document.getElementById('modalInput').value.trim();
+      document.getElementById('modalMsg').textContent = '';
+      if (!v) { document.getElementById('modalMsg').textContent = '请输入绝对路径'; return; }
+      const res = await setConfig(v);
+      if (res && res.status === 'ok') { location.reload(); } else { document.getElementById('modalMsg').textContent = res.message || '保存失败'; }
+    });
+
+    document.getElementById('refreshRoot').addEventListener('click', loadRoot);
+  </script>
+</body>
+</html>

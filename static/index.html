@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>图片画廊 · 目录浏览</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .tree-indent { padding-left: 1.25rem; }
+    .dir-row, .file-row { cursor: pointer; user-select: none; }
+    .dir-row:hover, .file-row:hover { background-color: #f3f4f6; }
+    .thumb-preview { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
+    .toggle-icon { transition: transform 0.15s; display: inline-block; }
+    .toggle-icon.open { transform: rotate(90deg); }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+
+  <!-- ====== Header ====== -->
+  <header class="bg-white shadow-sm border-b">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between flex-wrap gap-3">
+      <h1 class="text-lg font-bold text-gray-800">📷 图片画廊</h1>
+      <div id="configArea" class="flex items-center gap-2 text-sm">
+        <!-- JS 动态填充 -->
+      </div>
+    </div>
+  </header>
+
+  <!-- ====== Main ====== -->
+  <main class="max-w-6xl mx-auto px-4 py-4">
+    <!-- 工具栏 -->
+    <div class="flex items-center justify-between mb-3">
+      <div id="breadcrumb" class="text-sm text-gray-500"></div>
+      <button id="refreshBtn" class="px-3 py-1.5 bg-blue-500 text-white rounded text-sm hover:bg-blue-600 transition">
+        🔄 刷新
+      </button>
+    </div>
+
+    <!-- 目录树容器 -->
+    <div id="treeContainer" class="bg-white rounded-lg shadow-sm border">
+      <!-- JS 动态填充 -->
+    </div>
+
+    <!-- 空状态 -->
+    <div id="emptyHint" class="hidden text-center text-gray-400 mt-12">
+      <p class="text-5xl mb-3">📂</p>
+      <p class="text-lg">此目录为空</p>
+    </div>
+
+    <!-- 加载指示器 -->
+    <div id="loadingHint" class="hidden text-center text-gray-400 mt-12">
+      <p class="text-lg animate-pulse">加载中...</p>
+    </div>
+  </main>
+
+  <!-- ====== 图片预览模态框 ====== -->
+  <div id="previewModal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/70" style="display: none;">
+    <div class="relative bg-white rounded-lg shadow-2xl max-w-5xl w-[95vw] max-h-[95vh] flex flex-col overflow-hidden">
+      <!-- 标题栏 -->
+      <div class="flex items-center justify-between px-4 py-3 border-b bg-gray-50 flex-shrink-0">
+        <h2 id="previewTitle" class="text-sm font-medium text-gray-800 truncate mr-4"></h2>
+        <div class="flex items-center gap-2 flex-shrink-0">
+          <button id="previewEditBtn" class="px-3 py-1.5 bg-blue-500 text-white rounded text-sm hover:bg-blue-600 transition">✏️ 编辑图片</button>
+          <button id="previewCloseBtn" class="px-3 py-1.5 bg-gray-200 text-gray-700 rounded text-sm hover:bg-gray-300 transition">✕ 关闭</button>
+        </div>
+      </div>
+      <!-- 图片区域 -->
+      <div class="flex-1 overflow-auto flex items-center justify-center p-4 bg-gray-900/5">
+        <img id="previewImage" src="" alt="" class="max-w-full max-h-full object-contain rounded shadow" />
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===================================================================
+    // 全局状态
+    // ===================================================================
+    let rootPath = null;                // 服务器端配置的图片根路径
+    let savedRootPath = null;           // 服务器端配置的编辑保存路径
+
+    // ===================================================================
+    // 初始化：加载配置
+    // ===================================================================
+    async function init() {
+      await loadConfig();
+    }
+
+    async function loadConfig() {
+      try {
+        const res = await fetch('/api/config');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const cfg = await res.json();
+        rootPath = cfg.root_path || null;
+        savedRootPath = cfg.saved_root_path || rootPath + '/edited' || '';
+        renderConfigUI();
+        if (rootPath) {
+          await loadTree('');
+        }
+      } catch (err) {
+        console.error('加载配置失败:', err);
+        document.getElementById('treeContainer').innerHTML =
+          '<div class="p-8 text-center text-red-500">无法连接服务器，请确认后端已启动</div>';
+      }
+    }
+
+    // ===================================================================
+    // 配置 UI 渲染
+    // ===================================================================
+    function renderConfigUI() {
+      const area = document.getElementById('configArea');
+      if (!rootPath) {
+        area.innerHTML = `
+          <span class="text-gray-500">未设置图片根目录</span>
+          <input id="pathInput" class="px-2 py-1 border rounded w-72 text-sm" placeholder="输入图片根目录路径，如 /home/user/images" />
+          <button id="savePathBtn" class="px-3 py-1 bg-green-500 text-white rounded text-sm hover:bg-green-600">保存</button>
+        `;
+        document.getElementById('savePathBtn').addEventListener('click', saveRootPath);
+        document.getElementById('pathInput').addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') saveRootPath();
+        });
+      } else {
+        area.innerHTML = `
+          <div class="flex items-center gap-3 text-xs">
+            <span class="text-gray-500">图片根目录:</span>
+            <code class="bg-gray-100 px-1.5 py-0.5 rounded max-w-[180px] truncate inline-block" title="${escHtml(rootPath)}">${escHtml(rootPath)}</code>
+            <span class="text-gray-500">| 保存目录:</span>
+            <code class="bg-gray-100 px-1.5 py-0.5 rounded max-w-[160px] truncate inline-block" title="${escHtml(savedRootPath || '')}">${escHtml(savedRootPath || '默认')}</code>
+            <button id="changePathBtn" class="px-2 py-0.5 bg-yellow-400 text-black rounded text-xs hover:bg-yellow-500">修改</button>
+          </div>
+        `;
+        document.getElementById('changePathBtn').addEventListener('click', showChangeInput);
+      }
+    }
+
+    function showChangeInput() {
+      const area = document.getElementById('configArea');
+      area.innerHTML = `
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center gap-2">
+            <label class="text-xs text-gray-500 w-20 flex-shrink-0">图片根目录:</label>
+            <input id="pathInput" class="px-2 py-1 border rounded flex-1 text-sm" value="${escHtml(rootPath || '')}" placeholder="/path/to/images" />
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="text-xs text-gray-500 w-20 flex-shrink-0">保存目录:</label>
+            <input id="savedPathInput" class="px-2 py-1 border rounded flex-1 text-sm" value="${escHtml(savedRootPath || '')}" placeholder="/path/to/saved" />
+          </div>
+          <div class="flex items-center gap-2 mt-1">
+            <button id="savePathBtn" class="px-3 py-1 bg-green-500 text-white rounded text-sm hover:bg-green-600">保存</button>
+            <button id="cancelPathBtn" class="px-2 py-1 bg-gray-200 text-gray-700 rounded text-sm hover:bg-gray-300">取消</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('savePathBtn').addEventListener('click', saveRootPath);
+      document.getElementById('cancelPathBtn').addEventListener('click', () => { renderConfigUI(); });
+      document.getElementById('pathInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveRootPath();
+      });
+      document.getElementById('savedPathInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveRootPath();
+      });
+      document.getElementById('pathInput').focus();
+    }
+
+    async function saveRootPath() {
+      const input = document.getElementById('pathInput');
+      const savedInput = document.getElementById('savedPathInput');
+      const val = input ? input.value.trim() : '';
+      const savedVal = savedInput ? savedInput.value.trim() : '';
+      if (!val) { alert('请输入图片根目录路径'); return; }
+
+      // 前端提示：路径不能相同
+      if (val === savedVal && val !== '') {
+        alert('保存路径不能与图片根路径相同，请更换保存目录');
+        return;
+      }
+
+      try {
+        const body = { root_path: val };
+        if (savedVal) body.saved_root_path = savedVal;
+
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (!res.ok) { alert('保存失败: ' + (data.detail || JSON.stringify(data))); return; }
+        rootPath = data.root_path;
+        savedRootPath = data.saved_root_path;
+        renderConfigUI();
+        await loadTree('');
+      } catch (err) {
+        console.error(err);
+        alert('保存配置出错');
+      }
+    }
+
+    // ===================================================================
+    // 目录树加载
+    // ===================================================================
+    async function loadTree(relPath) {
+      const container = document.getElementById('treeContainer');
+      const emptyHint = document.getElementById('emptyHint');
+      const loadingHint = document.getElementById('loadingHint');
+
+      if (relPath === '') {
+        // 根级别：清空并显示加载
+        container.innerHTML = '';
+        emptyHint.classList.add('hidden');
+        loadingHint.classList.remove('hidden');
+        document.getElementById('breadcrumb').textContent = '';
+      }
+
+      try {
+        const res = await fetch('/api/browse?path=' + encodeURIComponent(relPath));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const entries = await res.json();
+
+        if (relPath === '') {
+          loadingHint.classList.add('hidden');
+        }
+
+        if (entries.length === 0 && relPath === '') {
+          emptyHint.classList.remove('hidden');
+          container.innerHTML = '';
+          return;
+        }
+
+        emptyHint.classList.add('hidden');
+
+        if (relPath === '') {
+          // 渲染整棵根树
+          container.innerHTML = '';
+          entries.forEach(entry => {
+            container.appendChild(createTreeRow(entry, 0));
+          });
+        } else {
+          // 渲染到特定节点的 children 容器
+          const childrenEl = document.getElementById('children-' + cssEscape(relPath));
+          if (childrenEl) {
+            childrenEl.innerHTML = '';
+            entries.forEach(entry => {
+              childrenEl.appendChild(createTreeRow(entry, getDepth(childrenEl)));
+            });
+            // 更新图标为展开
+            const icon = document.getElementById('icon-' + cssEscape(relPath));
+            if (icon) icon.classList.add('open');
+          }
+        }
+      } catch (err) {
+        console.error('加载目录失败:', err);
+        if (relPath === '') {
+          loadingHint.classList.add('hidden');
+          container.innerHTML = '<div class="p-8 text-center text-red-500">加载目录失败: ' + escHtml(err.message) + '</div>';
+        }
+      }
+    }
+
+    function getDepth(el) {
+      let d = 0;
+      let p = el;
+      while (p) {
+        if (p.classList && p.classList.contains('tree-row-wrapper')) d++;
+        p = p.parentElement;
+      }
+      return d;
+    }
+
+    // ===================================================================
+    // 树节点创建
+    // ===================================================================
+    function createTreeRow(entry, depth) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'tree-row-wrapper';
+
+      const row = document.createElement('div');
+      row.className = 'dir-row flex items-center gap-2 px-3 py-2 border-b border-gray-100 transition';
+      row.style.paddingLeft = (depth * 20 + 12) + 'px';
+      row.setAttribute('data-path', entry.path);
+      row.setAttribute('data-type', entry.type);
+
+      if (entry.type === 'directory') {
+        // ----- 目录 -----
+        const icon = document.createElement('span');
+        icon.className = 'toggle-icon text-gray-400 text-xs w-4 inline-block';
+        icon.innerHTML = '▶';
+        icon.id = 'icon-' + cssEscape(entry.path);
+
+        const folderIcon = document.createElement('span');
+        folderIcon.className = 'text-lg';
+        folderIcon.textContent = '📁';
+
+        const name = document.createElement('span');
+        name.className = 'text-sm font-medium text-gray-700 truncate';
+        name.textContent = entry.name;
+
+        row.appendChild(icon);
+        row.appendChild(folderIcon);
+        row.appendChild(name);
+
+        // 点击展开 / 折叠
+        row.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const childrenEl = document.getElementById('children-' + cssEscape(entry.path));
+          if (childrenEl) {
+            // 已加载：切换显示
+            const hidden = childrenEl.classList.toggle('hidden');
+            icon.classList.toggle('open', !hidden);
+          } else {
+            // 未加载：创建容器并加载
+            const newChildren = document.createElement('div');
+            newChildren.id = 'children-' + cssEscape(entry.path);
+            newChildren.className = '';
+            wrapper.appendChild(newChildren);
+            icon.classList.add('open');
+            await loadTree(entry.path);
+          }
+        });
+
+      } else {
+        // ----- 文件（图片）：点击条目弹出预览悬浮窗 -----
+        const spacer = document.createElement('span');
+        spacer.className = 'w-4 inline-block';
+
+        const thumb = document.createElement('img');
+        thumb.className = 'thumb-preview bg-gray-200';
+        thumb.src = entry.thumbnail_url;
+        thumb.alt = entry.name;
+        thumb.loading = 'lazy';
+        thumb.onerror = function() { this.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect fill="%23e5e7eb" width="48" height="48"/><text x="24" y="28" text-anchor="middle" fill="%239ca3af" font-size="14">🖼</text></svg>'; };
+
+        const name = document.createElement('span');
+        name.className = 'text-sm text-gray-700 truncate';
+        name.textContent = entry.name;
+
+        row.appendChild(spacer);
+        row.appendChild(thumb);
+        row.appendChild(name);
+
+        // 点击文件条目 → 弹出预览悬浮窗
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openPreview(entry.name, entry.path);
+        });
+      }
+
+      wrapper.appendChild(row);
+      return wrapper;
+    }
+
+    // ===================================================================
+    // 刷新按钮
+    // ===================================================================
+    document.getElementById('refreshBtn').addEventListener('click', async () => {
+      if (rootPath) {
+        await loadTree('');
+      }
+    });
+
+    // ===================================================================
+    // 图片预览模态框
+    // ===================================================================
+    function openPreview(name, relPath) {
+      const modal = document.getElementById('previewModal');
+      const img = document.getElementById('previewImage');
+      const title = document.getElementById('previewTitle');
+
+      title.textContent = name;
+      img.src = '/api/image/' + encodeURIComponent(relPath);
+      img.alt = name;
+      modal.style.display = 'flex';
+
+      // 点击编辑按钮 → 在新标签页打开编辑器
+      document.getElementById('previewEditBtn').onclick = function() {
+        window.open('/static/editor.html?image=' + encodeURIComponent(relPath), '_blank');
+      };
+    }
+
+    function closePreview() {
+      const modal = document.getElementById('previewModal');
+      modal.style.display = 'none';
+      document.getElementById('previewImage').src = ''; // 释放内存
+    }
+
+    // 关闭按钮
+    document.getElementById('previewCloseBtn').addEventListener('click', closePreview);
+
+    // 点击遮罩层（模态框背景）关闭
+    document.getElementById('previewModal').addEventListener('click', function(e) {
+      if (e.target === this) closePreview();
+    });
+
+    // ESC 键关闭
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        const modal = document.getElementById('previewModal');
+        if (modal.style.display === 'flex') closePreview();
+      }
+    });
+
+    // ===================================================================
+    // 工具函数
+    // ===================================================================
+    function escHtml(s) {
+      if (!s) return '';
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function cssEscape(path) {
+      // 把路径中的特殊字符转为安全的选择器 ID 部分
+      return path.replace(/[^a-zA-Z0-9_-]/g, '_');
+    }
+
+    // ===================================================================
+    // 启动
+    // ===================================================================
+    window.addEventListener('DOMContentLoaded', init);
+  </script>
+</body>
+</html>

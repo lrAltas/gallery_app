@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>图片编辑器（备份）</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Toast UI Image Editor CSS & JS（CDN） -->
+  <link rel="stylesheet" href="https://uicdn.toast.com/tui-image-editor/v3.15.3/tui-image-editor.css">
+  <script src="https://uicdn.toast.com/tui-image-editor/v3.15.3/tui-image-editor.js"></script>
+  <style>
+    /* 编辑器全屏适配 */
+    #tui-image-editor {
+      height: calc(100vh - 112px);
+    }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <header class="bg-white shadow">
+    <div class="container mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-4">
+        <a href="/static/index.html" class="text-sm text-blue-500 hover:underline">返回画廊</a>
+        <h1 id="filename" class="text-lg font-medium">图片编辑器（备份）</h1>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="saveBtn" class="px-3 py-1 bg-green-500 text-white rounded hover:bg-green-600">保存到服务器</button>
+        <button id="downloadBtn" class="px-3 py-1 bg-gray-200 text-gray-800 rounded hover:bg-gray-300">下载到本地</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container mx-auto p-4">
+    <div id="tui-image-editor"></div>
+  </main>
+
+  <script>
+    // 解析 URL 参数中的 image 文件名
+    function getQueryParam(name) {
+      const params = new URLSearchParams(window.location.search);
+      return params.get(name);
+    }
+
+    const imageName = getQueryParam('image');
+    if (!imageName) {
+      document.body.innerHTML = '<div class="container mx-auto p-4 text-red-500">未指定要编辑的图片（请在链接中带上 ?image=文件名）</div>';
+      throw new Error('missing image param');
+    }
+
+    document.getElementById('filename').textContent = imageName;
+
+    // 原图 URL（由后端动态接口提供）
+    const segments = imageName.split('/').filter(Boolean).map(s => encodeURIComponent(s));
+    const imageUrl = '/api/image/' + segments.join('/');
+
+    // 等待 tui.ImageEditor 可用
+    function initEditor() {
+      try {
+        // 初始化编辑器，保留常用菜单：crop、flip、rotate、draw、filter、resize
+        const ImageEditor = tui.ImageEditor;
+
+        const editor = new ImageEditor('#tui-image-editor', {
+          includeUI: {
+            loadImage: {
+              path: imageUrl,
+              name: imageName
+            },
+            theme: {},
+            menu: ['crop', 'flip', 'rotate', 'draw', 'filter', 'resize'],
+            initMenu: 'crop',
+            menuBarPosition: 'bottom'
+          },
+          cssMaxWidth: 1600,
+          cssMaxHeight: 1200,
+          selectionStyle: {
+            cornerSize: 20,
+            rotatingPointOffset: 70
+          }
+        });
+
+        // 保存到服务器（调用后端 POST /api/save）
+        document.getElementById('saveBtn').addEventListener('click', async () => {
+          try {
+            const dataURL = editor.toDataURL(); // 返回 data:image/png;base64,...
+            const base64 = dataURL.split(',')[1];
+            // 只使用原文件名的 basename 作为保存名，避免路径穿越
+            const parts = imageName.split('/');
+            const safeBase = parts[parts.length - 1] || 'image.png';
+            const editedName = 'edited_' + safeBase;
+
+            const resp = await fetch('/api/save', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image_data: base64, filename: editedName })
+            });
+            const result = await resp.json();
+            if (resp.ok) {
+              alert('保存成功：' + result.path);
+            } else {
+              alert('保存失败：' + (result.detail || JSON.stringify(result)));
+            }
+          } catch (err) {
+            console.error(err);
+            alert('保存时发生错误');
+          }
+        });
+
+        // 下载到本地
+        document.getElementById('downloadBtn').addEventListener('click', () => {
+          try {
+            const dataURL = editor.toDataURL();
+            const a = document.createElement('a');
+            a.href = dataURL;
+            a.download = 'edited_' + imageName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } catch (err) {
+            console.error(err);
+            alert('下载失败');
+          }
+        });
+
+      } catch (err) {
+        console.error('初始化编辑器失败：', err);
+        alert('编辑器初始化失败，检查控制台错误信息');
+      }
+    }
+
+    // 若 tui.ImageEditor 已加载则立即初始化，否则等待脚本加载完
+    if (window.tui && window.tui.ImageEditor) {
+      initEditor();
+    } else {
+      window.addEventListener('load', () => {
+        // 轻微延时以确保资源加载
+        setTimeout(() => { initEditor(); }, 300);
+      });
+    }
+
+  </script>
+</body>
+</html>

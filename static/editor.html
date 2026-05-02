@@ -1,0 +1,815 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>图片编辑器</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Fabric.js v5 -->
+  <script src="https://cdn.jsdelivr.net/npm/fabric@5.3.0/dist/fabric.min.js"></script>
+  <style>
+    html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+    body { display: flex; flex-direction: column; background: #f1f5f9; }
+
+    /* 画布容器 */
+    #canvasWrapper { flex: 1; overflow: hidden; position: relative; background: #1e293b; }
+    #editorCanvas { display: block; }
+
+    /* 工具按钮 */
+    .tool-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+      border: 1px solid #d1d5db; background: #fff; color: #374151;
+      cursor: pointer; transition: all 0.15s; white-space: nowrap;
+    }
+    .tool-btn:hover { background: #f3f4f6; border-color: #9ca3af; }
+    .tool-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.3); }
+    .tool-btn.danger-active { background: #dc2626; color: #fff; border-color: #dc2626; box-shadow: 0 0 0 3px rgba(220,38,38,0.3); }
+    .tool-btn.mosaic-active { background: #7c3aed; color: #fff; border-color: #7c3aed; box-shadow: 0 0 0 3px rgba(124,58,237,0.3); }
+    .tool-btn:disabled { opacity: 0.35; cursor: not-allowed; pointer-events: none; }
+
+    /* 分隔线 */
+    .tool-sep { width: 1px; height: 24px; background: #d1d5db; margin: 0 6px; align-self: center; }
+
+    /* 马赛克模式光标 */
+    #canvasWrapper.mosaic-mode { cursor: crosshair; }
+
+    /* 模态框 */
+    .modal-overlay { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,0.55); align-items: center; justify-content: center; }
+    .modal-overlay.show { display: flex; }
+    .modal-box { background: #fff; border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); width: 420px; max-width: 95vw; padding: 28px; }
+    .modal-box input { width: 100%; padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 10px; font-size: 14px; outline: none; }
+    .modal-box input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.15); }
+
+    /* 状态栏 */
+    #statusBar { flex-shrink: 0; background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 5px 14px; font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 8px; min-height: 30px; }
+    #statusBar .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    #statusBar .dot.mosaic-dot { background: #7c3aed; animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  </style>
+</head>
+<body>
+
+  <!-- ====== 保存路径未配置警告条 ====== -->
+  <div id="configWarning" class="hidden bg-red-500 text-white text-xs text-center py-1.5 px-4 font-medium flex-shrink-0">
+    ⚠️ 未配置保存路径（saved_root_path），请先在<a href="/static/index.html" class="underline font-bold mx-1">画廊首页</a>设置，否则无法保存图片
+  </div>
+  <!-- ====== 顶部导航栏 ====== -->
+  <header class="bg-white border-b shadow-sm flex-shrink-0 z-30">
+    <div class="px-4 py-2.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <a href="/static/index.html" class="text-sm text-blue-600 hover:text-blue-800 hover:underline flex-shrink-0 font-medium">← 返回画廊</a>
+        <h1 id="filename" class="text-sm font-semibold text-gray-800 truncate max-w-[400px]"></h1>
+      </div>
+      <!-- 保存 / 下载按钮（右侧） -->
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <button id="btnSave" class="px-4 py-1.5 bg-green-500 text-white rounded-lg text-sm font-medium hover:bg-green-600 transition shadow-sm">💾 保存到服务器</button>
+        <button id="btnDownload" class="px-4 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50 transition shadow-sm">⬇ 下载</button>
+      </div>
+    </div>
+    <!-- 工具栏 -->
+    <div id="toolbar" class="px-4 pb-2 flex items-center gap-2 flex-wrap">
+      <button id="btnMosaic"  class="tool-btn" title="马赛克笔刷：涂抹需要遮盖的区域">🔲 马赛克</button>
+      <span class="tool-sep"></span>
+      <button id="btnCrop"    class="tool-btn" title="裁剪图片">✂️ 裁剪</button>
+      <!-- 裁剪确认/取消按钮（默认隐藏） -->
+      <button id="btnCropConfirm" class="tool-btn hidden" style="background:#16a34a;color:#fff;border-color:#16a34a" title="确认裁剪">✓ 确认</button>
+      <button id="btnCropCancel"  class="tool-btn hidden" style="background:#dc2626;color:#fff;border-color:#dc2626" title="取消裁剪">✕ 取消</button>
+      <span class="tool-sep"></span>
+      <button id="btnResize"  class="tool-btn" title="按百分比缩放图片">📐 缩放</button>
+      <span class="tool-sep"></span>
+      <button id="btnRotateL" class="tool-btn" title="向左旋转 90°">↺ 左转</button>
+      <button id="btnRotateR" class="tool-btn" title="向右旋转 90°">↻ 右转</button>
+      <button id="btnFlipH"   class="tool-btn" title="水平镜像翻转">↔ 水平翻转</button>
+      <button id="btnFlipV"   class="tool-btn" title="垂直镜像翻转">↕ 垂直翻转</button>
+      <span class="tool-sep"></span>
+      <button id="btnUndo"    class="tool-btn" title="撤销 (Ctrl+Z)">↩ 撤销</button>
+      <button id="btnRedo"    class="tool-btn" title="重做 (Ctrl+Y)">↪ 重做</button>
+    </div>
+    <!-- 马赛克参数控制条 -->
+    <div id="mosaicControls" class="hidden px-4 pb-2 flex items-center gap-4 flex-wrap text-xs text-gray-600">
+      <label class="flex items-center gap-1.5">
+        <span>笔刷直径:</span>
+        <input id="brushSize" type="range" min="8" max="80" value="30" class="w-24 h-1.5 accent-purple-600" />
+        <span id="brushSizeVal" class="font-mono w-8">30</span>px
+      </label>
+      <label class="flex items-center gap-1.5">
+        <span>马赛克块:</span>
+        <input id="blockSizeSlider" type="range" min="4" max="40" value="14" class="w-24 h-1.5 accent-purple-600" />
+        <span id="blockSizeVal" class="font-mono w-6">14</span>px
+      </label>
+    </div>
+  </header>
+
+  <!-- ====== 状态栏 ====== -->
+  <div id="statusBar">
+    <span id="statusText">就绪</span>
+  </div>
+
+  <!-- ====== 画布区域 ====== -->
+  <div id="canvasWrapper">
+    <canvas id="editorCanvas"></canvas>
+  </div>
+
+  <!-- ====== 保存/下载模态框（共用） ====== -->
+  <div id="actionModal" class="modal-overlay">
+    <div class="modal-box">
+      <h3 id="modalTitle" class="text-lg font-bold text-gray-800 mb-1"></h3>
+      <p id="modalHint" class="text-xs text-gray-400 mb-2"></p>
+      <!-- 完整路径预览 -->
+      <div id="modalPathPreview" class="hidden mb-3 px-3 py-2 bg-gray-50 rounded-lg border border-gray-200 text-xs font-mono text-gray-600 break-all"></div>
+      <label class="block text-xs font-medium text-gray-600 mb-1.5">文件名</label>
+      <input id="modalFileName" type="text" spellcheck="false" />
+      <div class="flex justify-end gap-3 mt-5">
+        <button id="modalCancelBtn" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition text-sm font-medium">取消</button>
+        <button id="modalConfirmBtn" class="px-5 py-2 rounded-lg text-white transition text-sm font-medium shadow-sm"></button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===================================================================
+    // 1. 初始化 & URL 参数解析
+    // ===================================================================
+    const urlParams = new URLSearchParams(window.location.search);
+    const imagePath = urlParams.get('image');
+    if (!imagePath) {
+      document.body.innerHTML = '<div class="flex items-center justify-center h-screen text-red-500 text-lg">❌ 未指定要编辑的图片（请在链接中带上 ?image=相对路径）</div>';
+      throw new Error('missing image param');
+    }
+
+    const imageName = imagePath.split('/').pop() || imagePath;
+    document.getElementById('filename').textContent = imageName;
+    const imageUrl = '/api/image/' + encodeURIComponent(imagePath);
+
+    // 从后端加载 saved_root_path 配置
+    let savedRootPath = '';
+    const configWarning = document.getElementById('configWarning');
+    const btnSave = document.getElementById('btnSave');
+
+    (async function loadSavedRootPath() {
+      try {
+        const res = await fetch('/api/config');
+        if (res.ok) {
+          const cfg = await res.json();
+          savedRootPath = cfg.saved_root_path || '';
+          console.log('📁 保存根目录:', savedRootPath);
+        }
+      } catch (e) {
+        console.error('❌ 无法获取 saved_root_path:', e);
+      }
+      // 检查保存路径是否有效
+      if (!savedRootPath) {
+        configWarning.classList.remove('hidden');
+        btnSave.disabled = true;
+        btnSave.title = '保存路径未配置，请在画廊首页设置';
+        btnSave.classList.add('opacity-50', 'cursor-not-allowed');
+        setStatus('⚠️ 未配置保存路径，无法保存');
+      } else {
+        configWarning.classList.add('hidden');
+        btnSave.disabled = false;
+        btnSave.title = '';
+        btnSave.classList.remove('opacity-50', 'cursor-not-allowed');
+      }
+    })();
+
+    // ===================================================================
+    // 2. Fabric.js 画布初始化
+    // ===================================================================
+    const canvasEl = document.getElementById('editorCanvas');
+    const wrapper = document.getElementById('canvasWrapper');
+    const statusText = document.getElementById('statusBar').querySelector('#statusText');
+
+    const canvas = new fabric.Canvas(canvasEl, {
+      selection: true,
+      preserveObjectStacking: true,
+      backgroundColor: '#1e293b',
+    });
+
+    function resizeCanvas() {
+      const w = wrapper.clientWidth;
+      const h = wrapper.clientHeight;
+      canvas.setWidth(w);
+      canvas.setHeight(h);
+      canvas.renderAll();
+    }
+    resizeCanvas();
+
+    let resizeTimeout;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimeout);
+      resizeTimeout = setTimeout(() => {
+        resizeCanvas();
+        if (mainImage) fitImageToCanvas(mainImage);
+      }, 100);
+    });
+
+    // ===================================================================
+    // 3. 图片加载 & 自适应
+    // ===================================================================
+    let mainImage = null;
+
+    function fitImageToCanvas(img) {
+      const cw = canvas.width;
+      const ch = canvas.height;
+      const iw = (img.width || 0) * (img.scaleX || 1);
+      const ih = (img.height || 0) * (img.scaleY || 1);
+      if (!iw || !ih) return;
+      const scale = Math.min(cw / iw, ch / ih, 1);
+      img.set({ scaleX: scale, scaleY: scale });
+      img.set({ left: cw / 2, top: ch / 2, originX: 'center', originY: 'center' });
+      img.setCoords();
+      canvas.renderAll();
+    }
+
+    function loadMainImage(dataURL) {
+      fabric.Image.fromURL(dataURL, function(img) {
+        mainImage = img;
+        canvas.clear();
+        canvas.add(img);
+        canvas.setActiveObject(img);
+        fitImageToCanvas(img);
+        // ★ 根据当前工具模式设置图片交互属性（在异步回调内执行，确保生效）
+        _applyImageToolState(img);
+      });
+    }
+
+    /** 根据当前工具模式恢复图片的 selectable / evented / selection 状态 */
+    function _applyImageToolState(img) {
+      if (currentTool === 'mosaic') {
+        img.set({ selectable: false, evented: false, hasControls: false });
+        canvas.selection = false;
+        canvas.discardActiveObject();
+      } else if (currentTool === 'crop') {
+        img.set({ selectable: false, evented: false, hasControls: false });
+      } else {
+        img.set({ selectable: true, evented: true, hasControls: false });
+        canvas.selection = true;
+      }
+      canvas.renderAll();
+    }
+
+    fabric.Image.fromURL(imageUrl, function(img) {
+      mainImage = img;
+      canvas.add(img);
+      canvas.setActiveObject(img);
+      fitImageToCanvas(img);
+      img.set({ selectable: true, evented: true, hasControls: false });
+      pushUndo();
+      setStatus('就绪 — 点击工具栏按钮开始编辑');
+    });
+
+    // ===================================================================
+    // 4. 撤销 / 重做（基于画布快照）
+    // ===================================================================
+    const undoStack = [];
+    const redoStack = [];
+    const MAX_UNDO = 40;
+
+    function pushUndo() {
+      const state = canvas.toDataURL({ format: 'png', multiplier: 1 });
+      if (undoStack.length && undoStack[undoStack.length - 1] === state) return;
+      undoStack.push(state);
+      if (undoStack.length > MAX_UNDO) undoStack.shift();
+      redoStack.length = 0;
+      updateUndoRedoButtons();
+    }
+
+    function undo() {
+      if (undoStack.length <= 1) return;
+      redoStack.push(undoStack.pop());
+      loadMainImage(undoStack[undoStack.length - 1]);
+      updateUndoRedoButtons();
+      setStatus('已撤销');
+    }
+
+    function redo() {
+      if (!redoStack.length) return;
+      const state = redoStack.pop();
+      undoStack.push(state);
+      loadMainImage(state);
+      updateUndoRedoButtons();
+      setStatus('已重做');
+    }
+
+    function updateUndoRedoButtons() {
+      document.getElementById('btnUndo').disabled = undoStack.length <= 1;
+      document.getElementById('btnRedo').disabled = redoStack.length === 0;
+    }
+
+    document.addEventListener('keydown', function(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+    });
+
+    // ===================================================================
+    // 5. 工具状态管理（核心：防止马赛克与拖拽冲突）
+    // ===================================================================
+    let currentTool = 'none'; // 'none' | 'mosaic' | 'crop'
+
+    function setStatus(msg) { statusText.textContent = msg || '就绪'; }
+
+    // 马赛克控件引用
+    const mosaicControls = document.getElementById('mosaicControls');
+    const brushSizeSlider = document.getElementById('brushSize');
+    const brushSizeVal = document.getElementById('brushSizeVal');
+    const blockSizeSlider = document.getElementById('blockSizeSlider');
+    const blockSizeVal = document.getElementById('blockSizeVal');
+
+    brushSizeSlider.addEventListener('input', () => { brushSizeVal.textContent = brushSizeSlider.value; });
+    blockSizeSlider.addEventListener('input', () => { blockSizeVal.textContent = blockSizeSlider.value; });
+
+    // 裁剪按钮引用
+    const btnCropConfirm = document.getElementById('btnCropConfirm');
+    const btnCropCancel = document.getElementById('btnCropCancel');
+
+    function setTool(tool) {
+      // 退出当前工具
+      if (currentTool === 'mosaic') exitMosaicMode();
+      if (currentTool === 'crop') exitCropMode();
+
+      currentTool = tool;
+
+      // 重置所有按钮高亮
+      document.querySelectorAll('.tool-btn').forEach(b => {
+        b.classList.remove('active', 'mosaic-active', 'danger-active');
+      });
+
+      if (tool === 'mosaic') {
+        // 进入马赛克模式
+        document.getElementById('btnMosaic').classList.add('mosaic-active');
+        wrapper.classList.add('mosaic-mode');
+        mosaicControls.classList.remove('hidden');
+        // ★ 关键：禁用 Fabric 对图片的拖拽 / 选择行为
+        canvas.selection = false;
+        canvas.discardActiveObject();
+        if (mainImage) { mainImage.selectable = false; mainImage.evented = false; }
+        canvas.renderAll();
+        setStatus('🔲 马赛克模式：在图片上按住鼠标涂抹需要遮盖的区域');
+      } else if (tool === 'crop') {
+        document.getElementById('btnCrop').classList.add('active');
+        btnCropConfirm.classList.remove('hidden');
+        btnCropCancel.classList.remove('hidden');
+        canvas.selection = true;
+        if (mainImage) { mainImage.selectable = false; mainImage.evented = false; }
+        setStatus('✂️ 裁剪模式：拖拽蓝色虚线框调整裁剪区域，点击 ✓确认 或 ✕取消');
+      } else {
+        // 正常模式：恢复图片可拖拽
+        wrapper.classList.remove('mosaic-mode');
+        mosaicControls.classList.add('hidden');
+        btnCropConfirm.classList.add('hidden');
+        btnCropCancel.classList.add('hidden');
+        canvas.selection = true;
+        if (mainImage) { mainImage.selectable = true; mainImage.evented = true; canvas.setActiveObject(mainImage); }
+        canvas.renderAll();
+        setStatus('就绪 — 可拖拽移动图片');
+      }
+    }
+
+    // ===================================================================
+    // 6. 马赛克笔刷（★ 已修复交互冲突 + 动态参数）
+    // ===================================================================
+    let mosaicPoints = [];
+    let isMosaicDrawing = false;
+
+    // 从滑块读取动态参数
+    function getBrushRadius() { return parseInt(brushSizeSlider.value) || 30; }
+    function getBlockSize()    { return parseInt(blockSizeSlider.value) || 14; }
+
+    function enterMosaicMode()  { setTool('mosaic'); }
+    function exitMosaicMode()   { isMosaicDrawing = false; mosaicPoints = []; }
+
+    // 注意：以下事件仅在 currentTool === 'mosaic' 时处理，
+    // 且每次事件都防御性确保图片不可拖拽/选中。
+    canvas.on('mouse:down', function(opt) {
+      if (currentTool !== 'mosaic') return;
+      if (!opt.pointer) return;
+      opt.e.preventDefault && opt.e.preventDefault();
+      // 防御性确认：图片不可选中、画布不可框选
+      canvas.selection = false;
+      canvas.discardActiveObject();
+      if (mainImage) { mainImage.selectable = false; mainImage.evented = false; }
+      isMosaicDrawing = true;
+      mosaicPoints = [{ x: opt.pointer.x, y: opt.pointer.y }];
+    });
+
+    canvas.on('mouse:move', function(opt) {
+      if (!isMosaicDrawing || currentTool !== 'mosaic') return;
+      if (!opt.pointer) return;
+      opt.e.preventDefault && opt.e.preventDefault();
+      // 防御性确认
+      if (mainImage) { mainImage.selectable = false; mainImage.evented = false; }
+      mosaicPoints.push({ x: opt.pointer.x, y: opt.pointer.y });
+    });
+
+    canvas.on('mouse:up', function(opt) {
+      if (!isMosaicDrawing || currentTool !== 'mosaic') return;
+      isMosaicDrawing = false;
+      if (mosaicPoints.length === 0) return;
+      opt.e && opt.e.preventDefault && opt.e.preventDefault();
+      // 先保存状态（此时画布还未被异步马赛克修改），再执行马赛克
+      pushUndo();
+      applyMosaic(mosaicPoints);
+      mosaicPoints = [];
+    });
+
+    /**
+     * 对涂抹路径覆盖的区域应用马赛克（像素化）效果。
+     * 算法优化：仅处理包围盒区域，按块去重，批量写回。
+     */
+    function applyMosaic(points) {
+      if (!mainImage) return;
+      const brushRadius = getBrushRadius();
+      const blockPixelSize = getBlockSize();
+
+      const dataURL = canvas.toDataURL({ format: 'png', multiplier: 1 });
+      const tempImg = new Image();
+      tempImg.onload = function() {
+        const tw = tempImg.naturalWidth;
+        const th = tempImg.naturalHeight;
+
+        const tmpCanvas = document.createElement('canvas');
+        tmpCanvas.width = tw;
+        tmpCanvas.height = th;
+        const tctx = tmpCanvas.getContext('2d');
+        tctx.drawImage(tempImg, 0, 0, tw, th);
+
+        const scaleX = tw / canvas.width;
+        const scaleY = th / canvas.height;
+        // 根据动态值计算实际像素级参数
+        const actualRadius = brushRadius * Math.max(scaleX, scaleY);
+        const actualBlock = Math.max(4, Math.round(blockPixelSize * Math.max(scaleX, scaleY)));
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const pt of points) {
+          const px = pt.x * scaleX, py = pt.y * scaleY;
+          minX = Math.min(minX, px - actualRadius);
+          minY = Math.min(minY, py - actualRadius);
+          maxX = Math.max(maxX, px + actualRadius);
+          maxY = Math.max(maxY, py + actualRadius);
+        }
+        minX = Math.max(0, Math.floor(minX));
+        minY = Math.max(0, Math.floor(minY));
+        maxX = Math.min(tw, Math.ceil(maxX));
+        maxY = Math.min(th, Math.ceil(maxY));
+
+        const regionW = maxX - minX;
+        const regionH = maxY - minY;
+        if (regionW <= 0 || regionH <= 0) return;
+
+        const imageData = tctx.getImageData(minX, minY, regionW, regionH);
+        const data = imageData.data;
+        const processed = new Set();
+
+        for (const pt of points) {
+          const px = pt.x * scaleX - minX, py = pt.y * scaleY - minY;
+          const bsx = Math.max(0, Math.floor((px - actualRadius) / actualBlock) * actualBlock);
+          const bsy = Math.max(0, Math.floor((py - actualRadius) / actualBlock) * actualBlock);
+          const bex = Math.min(regionW, Math.ceil(px + actualRadius));
+          const bey = Math.min(regionH, Math.ceil(py + actualRadius));
+
+          for (let by = bsy; by < bey; by += actualBlock) {
+            for (let bx = bsx; bx < bex; bx += actualBlock) {
+              const key = Math.floor(bx / actualBlock) + ',' + Math.floor(by / actualBlock);
+              if (processed.has(key)) continue;
+              processed.add(key);
+
+              let r = 0, g = 0, b = 0, count = 0;
+              const maxDy = Math.min(actualBlock, regionH - by);
+              const maxDx = Math.min(actualBlock, regionW - bx);
+              for (let dy = 0; dy < maxDy; dy++) {
+                for (let dx = 0; dx < maxDx; dx++) {
+                  const idx = ((by + dy) * regionW + (bx + dx)) * 4;
+                  r += data[idx]; g += data[idx + 1]; b += data[idx + 2]; count++;
+                }
+              }
+              if (!count) continue;
+              r = Math.round(r / count); g = Math.round(g / count); b = Math.round(b / count);
+              for (let dy = 0; dy < maxDy; dy++) {
+                for (let dx = 0; dx < maxDx; dx++) {
+                  const idx = ((by + dy) * regionW + (bx + dx)) * 4;
+                  data[idx] = r; data[idx + 1] = g; data[idx + 2] = b;
+                }
+              }
+            }
+          }
+        }
+
+        tctx.putImageData(imageData, minX, minY);
+        loadMainImage(tmpCanvas.toDataURL('image/png'));
+        // 状态恢复已移至 loadMainImage 的异步回调中处理，此处不再需要
+      };
+      tempImg.src = dataURL;
+    }
+
+    // ===================================================================
+    // 7. 裁剪功能
+    // ===================================================================
+    let cropRect = null;
+
+    function enterCropMode() {
+      setTool('crop');
+      if (!mainImage) return;
+
+      const bounds = mainImage.getBoundingRect();
+      cropRect = new fabric.Rect({
+        left:   bounds.left + bounds.width * 0.05,
+        top:    bounds.top + bounds.height * 0.05,
+        width:  bounds.width * 0.9,
+        height: bounds.height * 0.9,
+        fill: 'rgba(37,99,235,0.08)',
+        stroke: '#2563eb',
+        strokeWidth: 2.5,
+        strokeDashArray: [10, 5],
+        cornerColor: '#2563eb',
+        cornerSize: 14,
+        cornerStyle: 'circle',
+        transparentCorners: false,
+        hasRotatingPoint: false,
+        lockRotation: true,
+        selectable: true,
+        evented: true,
+      });
+      canvas.add(cropRect);
+      canvas.setActiveObject(cropRect);
+      canvas.renderAll();
+    }
+
+    function exitCropMode() {
+      if (cropRect) { canvas.remove(cropRect); cropRect = null; canvas.renderAll(); }
+      btnCropConfirm.classList.add('hidden');
+      btnCropCancel.classList.add('hidden');
+    }
+
+    function applyCrop() {
+      if (!cropRect || !mainImage) return;
+      pushUndo();
+
+      const rect = cropRect.getBoundingRect();
+      exitCropMode();
+
+      const dataURL = canvas.toDataURL({ format: 'png', multiplier: 1 });
+      const tempImg = new Image();
+      tempImg.onload = function() {
+        const tw = tempImg.naturalWidth, th = tempImg.naturalHeight;
+        const sx = Math.round(rect.left * tw / canvas.width);
+        const sy = Math.round(rect.top  * th / canvas.height);
+        const sw = Math.round(rect.width  * tw / canvas.width);
+        const sh = Math.round(rect.height * th / canvas.height);
+
+        const tc = document.createElement('canvas');
+        tc.width = sw; tc.height = sh;
+        const tctx = tc.getContext('2d');
+        tctx.drawImage(tempImg, sx, sy, sw, sh, 0, 0, sw, sh);
+
+        loadMainImage(tc.toDataURL('image/png'));
+        pushUndo();
+        setStatus('✅ 裁剪完成');
+      };
+      tempImg.src = dataURL;
+    }
+
+    // ===================================================================
+    // 8. 调整大小 / 旋转 / 翻转
+    // ===================================================================
+    function resizeImage() {
+      if (!mainImage) return;
+      const input = prompt('输入缩放百分比（50 = 缩小一半，150 = 放大 1.5 倍）：', '100');
+      if (!input) return;
+      const pct = parseFloat(input);
+      if (isNaN(pct) || pct <= 0 || pct > 1000) { alert('请输入 1-1000 之间的数字'); return; }
+      pushUndo();
+      const f = pct / 100;
+      mainImage.set({ scaleX: mainImage.scaleX * f, scaleY: mainImage.scaleY * f });
+      mainImage.set({ left: canvas.width / 2, top: canvas.height / 2, originX: 'center', originY: 'center' });
+      mainImage.setCoords();
+      canvas.renderAll();
+      setStatus('📐 已缩放到 ' + pct + '%');
+    }
+
+    function rotateLeft() {
+      if (!mainImage) return;
+      pushUndo();
+      mainImage.set('angle', (mainImage.angle || 0) - 90);
+      mainImage.setCoords(); canvas.renderAll();
+      setStatus('↺ 已左转 90°');
+    }
+    function rotateRight() {
+      if (!mainImage) return;
+      pushUndo();
+      mainImage.set('angle', (mainImage.angle || 0) + 90);
+      mainImage.setCoords(); canvas.renderAll();
+      setStatus('↻ 已右转 90°');
+    }
+    function flipHorizontal() {
+      if (!mainImage) return;
+      pushUndo();
+      mainImage.set('flipX', !mainImage.flipX);
+      mainImage.setCoords(); canvas.renderAll();
+      setStatus('↔ 已水平翻转');
+    }
+    function flipVertical() {
+      if (!mainImage) return;
+      pushUndo();
+      mainImage.set('flipY', !mainImage.flipY);
+      mainImage.setCoords(); canvas.renderAll();
+      setStatus('↕ 已垂直翻转');
+    }
+
+    // ===================================================================
+    // 9. 自定义模态框（保存 / 下载共用）
+    // ===================================================================
+    const modalOverlay   = document.getElementById('actionModal');
+    const modalTitle     = document.getElementById('modalTitle');
+    const modalHint      = document.getElementById('modalHint');
+    const modalFileName  = document.getElementById('modalFileName');
+    const modalConfirmBtn = document.getElementById('modalConfirmBtn');
+    const modalCancelBtn  = document.getElementById('modalCancelBtn');
+    const modalPathPreview = document.getElementById('modalPathPreview');
+
+    let modalAction = null; // 'save' | 'download'
+    let modalCallback = null;
+
+    function updatePathPreview(filename) {
+      const date = todayStr();
+      const full = (savedRootPath || '(未配置)') + '/' + date + '/' + (filename || imageName);
+      modalPathPreview.textContent = '📂 ' + full;
+    }
+
+    function showModal(action, callback) {
+      modalAction = action;
+      modalCallback = callback;
+      if (action === 'save') {
+        modalTitle.textContent = '💾 保存图片到服务器';
+        modalHint.textContent = '文件将保存到以日期命名的子文件夹中';
+        modalConfirmBtn.textContent = '保存';
+        modalConfirmBtn.className = 'px-5 py-2 rounded-lg text-white transition text-sm font-medium shadow-sm bg-green-500 hover:bg-green-600';
+        modalPathPreview.classList.remove('hidden');
+        updatePathPreview(imageName);
+      } else {
+        modalTitle.textContent = '⬇ 下载图片到本地';
+        modalHint.textContent = '点击下载将通过浏览器保存文件';
+        modalConfirmBtn.textContent = '下载';
+        modalConfirmBtn.className = 'px-5 py-2 rounded-lg text-white transition text-sm font-medium shadow-sm bg-blue-500 hover:bg-blue-600';
+        modalPathPreview.classList.add('hidden');
+      }
+      modalFileName.value = imageName;
+      // 输入时实时更新路径预览
+      modalFileName.oninput = function() { updatePathPreview(modalFileName.value.trim() || imageName); };
+      modalOverlay.classList.add('show');
+      setTimeout(() => modalFileName.focus(), 100);
+    }
+
+    function hideModal() {
+      modalOverlay.classList.remove('show');
+      modalAction = null;
+      modalCallback = null;
+    }
+
+    modalCancelBtn.addEventListener('click', hideModal);
+    modalOverlay.addEventListener('click', function(e) { if (e.target === modalOverlay) hideModal(); });
+    document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && modalOverlay.classList.contains('show')) hideModal(); });
+
+    modalConfirmBtn.addEventListener('click', function() {
+      const name = modalFileName.value.trim();
+      if (!name) { modalFileName.focus(); return; }
+      // ★ 关键修复：先保存回调引用，再关闭模态框（hideModal 会清空 modalCallback）
+      const cb = modalCallback;
+      hideModal();
+      if (cb) cb(name);
+    });
+
+    modalFileName.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') modalConfirmBtn.click();
+    });
+
+    // ===================================================================
+    // 10. 保存 & 下载逻辑
+    // ===================================================================
+    function todayStr() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    }
+
+    async function doSave(filename) {
+      // ★ 保存前校验：saved_root_path 必须存在
+      if (!savedRootPath) {
+        alert('❌ 未配置保存路径（saved_root_path）。\n请先在画廊首页设置保存目录，再回来保存。');
+        console.error('[保存] ❌ 保存中止: saved_root_path 为空');
+        setStatus('❌ 保存失败 — 未配置保存路径');
+        return;
+      }
+
+      if (currentTool !== 'none') setTool('none');
+
+      const dataURL = canvas.toDataURL({ format: 'png', multiplier: 1 });
+      const base64 = dataURL.split(',')[1];
+      const dateDir = todayStr();
+      const relativePath = dateDir + '/' + filename;
+
+      // ★ 详细日志
+      console.log('[保存] 原始文件名:', filename);
+      console.log('[保存] 日期文件夹:', dateDir);
+      console.log('[保存] relative_path:', relativePath);
+      console.log('[保存] 完整 base64 前 50 字符:', base64 ? base64.substring(0, 50) : '(空)');
+      console.log('[保存] saved_root_path:', savedRootPath);
+      console.log('[保存] 预计完整路径:', savedRootPath + '/' + relativePath);
+
+      setStatus('⏳ 正在保存到 ' + relativePath + ' ...');
+
+      try {
+        const resp = await fetch('/api/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_data: base64, relative_path: relativePath })
+        });
+
+        console.log('[保存] 服务器响应状态码:', resp.status, resp.statusText);
+
+        let result;
+        const contentType = resp.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          result = await resp.json();
+        } else {
+          const text = await resp.text();
+          console.error('[保存] 服务器返回非 JSON:', text.substring(0, 200));
+          throw new Error('服务器返回了非 JSON 响应: ' + text.substring(0, 100));
+        }
+
+        console.log('[保存] 服务器返回完整 JSON:', JSON.stringify(result, null, 2));
+
+        if (resp.ok && (result.status === 'success' || result.status === 'ok')) {
+          const savedPath = result.absolute_path || '';
+          console.log('[保存] ✅ 保存成功！文件路径:', savedPath);
+          setStatus('✅ 保存成功：' + savedPath);
+          alert('✅ 保存成功！\n文件路径：\n' + savedPath);
+        } else {
+          const errMsg = result.detail || JSON.stringify(result);
+          console.error('[保存] ❌ 服务器返回错误:', errMsg);
+          setStatus('❌ 保存失败：' + errMsg);
+          alert('❌ 保存失败\n服务器返回 (' + resp.status + ')：\n' + errMsg);
+        }
+      } catch (err) {
+        console.error('[保存] ❌ 网络或解析异常:', err);
+        console.error('[保存] 错误堆栈:', err.stack);
+        setStatus('❌ 网络错误 — 请检查服务器是否运行');
+        alert('❌ 网络错误，无法连接服务器\n\n' + err.message);
+      }
+    }
+
+    function doDownload(filename) {
+      if (currentTool !== 'none') setTool('none');
+      const dataURL = canvas.toDataURL({ format: 'png', multiplier: 1 });
+      const a = document.createElement('a');
+      a.href = dataURL;
+      a.download = todayStr() + '_' + filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setStatus('⬇ 下载完成：' + a.download);
+    }
+
+    // ===================================================================
+    // 11. 按钮事件绑定
+    // ===================================================================
+    document.getElementById('btnMosaic').addEventListener('click', () => {
+      currentTool === 'mosaic' ? setTool('none') : enterMosaicMode();
+    });
+    document.getElementById('btnCrop').addEventListener('click', () => {
+      if (currentTool === 'crop') { applyCrop(); setTool('none'); }
+      else { enterCropMode(); }
+    });
+    btnCropConfirm.addEventListener('click', () => {
+      if (currentTool === 'crop') { applyCrop(); setTool('none'); }
+    });
+    btnCropCancel.addEventListener('click', () => {
+      if (currentTool === 'crop') { setTool('none'); }
+    });
+    document.getElementById('btnResize').addEventListener('click', resizeImage);
+    document.getElementById('btnRotateL').addEventListener('click', rotateLeft);
+    document.getElementById('btnRotateR').addEventListener('click', rotateRight);
+    document.getElementById('btnFlipH').addEventListener('click', flipHorizontal);
+    document.getElementById('btnFlipV').addEventListener('click', flipVertical);
+    document.getElementById('btnUndo').addEventListener('click', undo);
+    document.getElementById('btnRedo').addEventListener('click', redo);
+
+    document.getElementById('btnSave').addEventListener('click', () => {
+      showModal('save', doSave);
+    });
+    document.getElementById('btnDownload').addEventListener('click', () => {
+      showModal('download', doDownload);
+    });
+
+    // ESC 退出工具模式
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && currentTool !== 'none' && !modalOverlay.classList.contains('show')) {
+        setTool('none');
+      }
+    });
+
+    updateUndoRedoButtons();
+    console.log('✅ Fabric.js 编辑器初始化完成');
+  </script>
+</body>
+</html>
